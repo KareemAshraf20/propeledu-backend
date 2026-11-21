@@ -1,0 +1,17 @@
+node_modules/
+.env
+service-account.json
+*.log
+
+# Local dependencies
+node_modules/
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Old backups / archives
+*.backup
+*.bak
+src.zip
