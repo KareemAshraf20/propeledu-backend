@@ -93,15 +93,34 @@ export async function studentAccess(
 
 export async function learningAccess(user, id, db = pool) {
   const { rows } = await db.query(
-    `SELECT s.user_id,e.allowed_levels,e.ai_enabled,e.specialist_enabled,e.expires_at,c.enabled_levels,c.status,
- c.workspace_id,w.active AS workspace_active,m.role AS member_role,
- EXISTS(SELECT 1 FROM care_student_teachers st WHERE st.student_id=s.id AND st.teacher_id=$2 AND st.active) AS assignment_active
- FROM student_profiles s
- LEFT JOIN care_students c ON c.student_id=s.id
- LEFT JOIN care_workspaces w ON w.id=c.workspace_id
- LEFT JOIN care_members m ON m.workspace_id=c.workspace_id AND m.user_id=$2 AND m.active
- LEFT JOIN care_entitlements e ON e.student_id=s.id
- WHERE s.id=$1`,
+    `SELECT
+     s.user_id,
+     e.allowed_levels,
+     e.ai_enabled,
+     e.specialist_enabled,
+     e.expires_at,
+     c.enabled_levels,
+     c.status,
+     c.workspace_id,
+     w.active AS workspace_active,
+     m.role AS member_role,
+     (st.id IS NOT NULL) AS assignment_active
+   FROM student_profiles s
+   LEFT JOIN care_students c
+     ON c.student_id = s.id
+   LEFT JOIN care_workspaces w
+     ON w.id = c.workspace_id
+   LEFT JOIN care_members m
+     ON m.workspace_id = c.workspace_id
+    AND m.user_id = $2
+    AND m.active
+   LEFT JOIN care_entitlements e
+     ON e.student_id = s.id
+   LEFT JOIN care_student_teachers st
+     ON st.student_id = s.id
+    AND st.teacher_id = $2
+    AND st.active
+   WHERE s.id = $1`,
     [id, user.id],
   );
   const r = rows[0];

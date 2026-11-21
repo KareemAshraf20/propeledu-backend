@@ -1,5 +1,5 @@
-import { readFile } from "node:fs/promises";
-import { pool } from "../src/db.js";
+﻿import { readFile } from "node:fs/promises";
+import { pool } from "../db.js";
 
 const files = [
   "../migrations/20261010_teacher_portal.sql",
@@ -19,3 +19,4 @@ try {
 } finally {
   await pool.end();
 }
+

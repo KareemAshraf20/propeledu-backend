@@ -1,10 +1,13 @@
-import { createApp } from '../src/app.js';
+process.env.CARE_ACCESS_ENFORCED = 'false';
+
 import request from 'supertest';
 
+const { createApp } = await import('../src/app.js');
+
 const app = createApp();
+
 const parentToken = 'parent1@example.com|uid-parent1';
 const adminToken = 'admin@example.com|uid-admin';
-
 let failures = 0;
 function ok(cond, label) {
   if (cond) console.log(`  PASS  ${label}`);

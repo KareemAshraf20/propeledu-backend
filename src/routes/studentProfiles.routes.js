@@ -381,45 +381,7 @@ router.post(
     });
   })
 )
-router.post(
-  '/:id/recordings/audio',
-  requireAuth,
-  recordingUpload.single('audio'),
-  asyncHandler(async (req, res) => {
-    await learningAccess(req.user, req.params.id);
 
-    if (!req.file) {
-      throw badRequest('No audio file provided');
-    }
-
-    const mimeType =
-      req.file.mimetype || 'audio/webm';
-
-    const extensionMap = {
-      'audio/webm': 'webm',
-      'audio/wav': 'wav',
-      'audio/mpeg': 'mp3',
-      'audio/mp4': 'm4a',
-      'audio/ogg': 'ogg',
-      'audio/flac': 'flac',
-    };
-
-    const extension =
-      extensionMap[mimeType] || 'webm';
-
-    const audioFileUrl = await uploadBuffer(
-      req.file.buffer,
-      mimeType,
-      extension,
-      `recordings/${req.params.id}`
-    );
-
-    res.status(201).json({
-      success: true,
-      audio_file_url: audioFileUrl
-    });
-  })
-);
 router.post(
   '/:id/recordings',
   requireAuth,

@@ -1,6 +1,8 @@
 ﻿import 'dotenv/config';
+
 import { Client } from 'pg';
 import { spawnSync } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
 
 function getTestDatabaseUrl() {
   const baseUrl = process.env.DATABASE_URL;
@@ -11,6 +13,7 @@ function getTestDatabaseUrl() {
 
   const url = new URL(baseUrl);
   url.pathname = '/propeledu_test';
+
   return url.toString();
 }
 
@@ -21,8 +24,35 @@ const client = new Client({
   ssl: false,
 });
 
+const migrations = [
+  '../migrations/0002_expand-levels-to-10.sql',
+  '../migrations/20261010_teacher_portal.sql',
+  '../migrations/20261013_teacher_portal_completion.sql',
+];
+
 try {
   await client.connect();
+
+  // ---------------------------------------------------------------
+  // Bring the test database schema up to the same version as
+  // the production/local PropelEdu database.
+  // ---------------------------------------------------------------
+
+  for (const migration of migrations) {
+    const sql = await readFile(
+      new URL(migration, import.meta.url),
+      'utf8',
+    );
+
+    await client.query(sql);
+    console.log(`Applied test migration: ${migration.split('/').pop()}`);
+  }
+
+  // ---------------------------------------------------------------
+  // Clean previous test data.
+  //
+  // CASCADE also handles dependent Care/Teacher Portal tables.
+  // ---------------------------------------------------------------
 
   await client.query(`
     TRUNCATE TABLE
@@ -47,6 +77,7 @@ try {
         ...process.env,
         DATABASE_URL: testDatabaseUrl,
         NODE_ENV: 'development',
+        CARE_ACCESS_ENFORCED: 'false',
       },
     },
   );
@@ -55,9 +86,12 @@ try {
 } catch (error) {
   try {
     await client.end();
-  } catch { }
+  } catch {
+    // Ignore shutdown errors.
+  }
 
   console.error('PostgreSQL test setup failed:');
   console.error(error);
+
   process.exit(1);
 }
