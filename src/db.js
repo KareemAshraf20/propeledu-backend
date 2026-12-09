@@ -3,16 +3,28 @@ import { config } from './config.js';
 
 const { Pool } = pg;
 
+const databaseConfig = config.dbUnixSocket
+  ? {
+    host: config.dbUnixSocket,
+    user: config.dbUser,
+    password: config.dbPassword,
+    database: config.dbName,
+  }
+  : {
+    connectionString: config.databaseUrl,
+    ssl: config.databaseSsl
+      ? { rejectUnauthorized: false }
+      : false,
+  };
+
 export const pool = new Pool({
-  connectionString: config.databaseUrl,
-  // Cloud SQL / most managed Postgres providers require SSL in production.
-  ssl: config.nodeEnv === 'production' ? { rejectUnauthorized: false } : false,
+  ...databaseConfig,
   max: 10,
   idleTimeoutMillis: 30_000,
+  connectionTimeoutMillis: 10_000,
 });
 
 pool.on('error', (err) => {
-  // Unexpected error on idle client — log and let the process supervisor restart if needed.
   console.error('[db] unexpected pool error', err);
 });
 

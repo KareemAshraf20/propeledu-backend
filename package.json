@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Independent Node.js/Express backend for PropelEdu, replacing Base44.",
   "engines": {
-    "node": ">=18"
+    "node": ">=24 <25"
   },
   "imports": {
     "#pg": {

@@ -16,10 +16,14 @@ import careRoutes from './routes/care.routes.js';
 import careExtendedRoutes from './routes/careExtended.routes.js';
 import { requireAuth } from './middleware/auth.js';
 import { careAiGate } from './middleware/careLearning.js';
+import { pool } from './db.js';
 
 export function createApp() {
   const app = express();
 
+  if (config.nodeEnv === 'production') {
+    app.set('trust proxy', 1);
+  }
   app.use(helmet());
   app.use(
     cors({
@@ -39,8 +43,26 @@ export function createApp() {
   app.use('/api', generalLimiter);
   app.use('/api/ai', aiLimiter);
 
-  app.get('/health', (req, res) => res.json({ status: 'ok' }));
+  app.get('/health', (req, res) => {
+    res.json({ status: 'ok' });
+  });
 
+  app.get('/ready', async (req, res) => {
+    try {
+      await pool.query('SELECT 1');
+      res.json({
+        status: 'ready',
+        database: 'ok',
+      });
+    } catch (err) {
+      console.error('[readiness] database check failed', err);
+
+      res.status(503).json({
+        status: 'not_ready',
+        database: 'unavailable',
+      });
+    }
+  });
   app.use('/api/auth', authRoutes);
   app.use('/api/student-profiles', studentProfilesRoutes);
   app.use('/api/word-references', wordReferencesRoutes);

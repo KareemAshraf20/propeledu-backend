@@ -4,23 +4,65 @@ function requireEnv(name, { optional = false } = {}) {
   const value = process.env[name];
 
   if (!value && !optional) {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error(`[config] Required environment variable is missing: ${name}`);
+    }
+
     console.warn(`[config] Warning: ${name} is not set.`);
   }
 
   return value;
 }
+const nodeEnv = process.env.NODE_ENV || 'development';
 
+const databaseUrl = process.env.DATABASE_URL || null;
+if (nodeEnv === 'production' && !process.env.CORS_ORIGINS) {
+  throw new Error(
+    '[config] CORS_ORIGINS is required in production.'
+  );
+}
+const dbUnixSocket = process.env.INSTANCE_UNIX_SOCKET || null;
+const dbUser = process.env.DB_USER || null;
+const dbPassword = process.env.DB_PASS || null;
+const dbName = process.env.DB_NAME || null;
+
+const databaseSsl = ['true', '1', 'yes'].includes(
+  String(process.env.DB_SSL || '').toLowerCase()
+);
+
+if (nodeEnv === 'production') {
+  const hasDatabaseUrl = Boolean(databaseUrl);
+
+  const hasCloudSqlConfig = Boolean(
+    dbUnixSocket &&
+    dbUser &&
+    dbPassword &&
+    dbName
+  );
+
+  if (!hasDatabaseUrl && !hasCloudSqlConfig) {
+    throw new Error(
+      '[config] Database configuration is missing. ' +
+      'Provide DATABASE_URL or INSTANCE_UNIX_SOCKET + DB_USER + DB_PASS + DB_NAME.'
+    );
+  }
+}
 export const config = {
   port: Number(process.env.PORT) || 8080,
-  nodeEnv: process.env.NODE_ENV || 'development',
+  nodeEnv,
 
   corsOrigins: (process.env.CORS_ORIGINS || 'http://localhost:5173')
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean),
 
-  databaseUrl: requireEnv('DATABASE_URL'),
+  databaseUrl,
+  databaseSsl,
 
+  dbUnixSocket,
+  dbUser,
+  dbPassword,
+  dbName,
   firebaseProjectId: requireEnv('FIREBASE_PROJECT_ID', { optional: true }),
 
   openaiApiKey: requireEnv('OPENAI_API_KEY', { optional: true }),
