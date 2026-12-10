@@ -1,4 +1,5 @@
-BEGIN;
+-- Up Migration
+
 SELECT pg_advisory_xact_lock(20261010);
 -- Additive compatibility upgrade for the supplied four-level schema.
 ALTER TABLE progress ADD COLUMN IF NOT EXISTS level5_progress jsonb NOT NULL DEFAULT '{}';
@@ -74,4 +75,3 @@ CREATE TABLE IF NOT EXISTS care_audit (
  student_id uuid, action varchar(100) NOT NULL, details jsonb NOT NULL DEFAULT '{}',
  created_at timestamptz NOT NULL DEFAULT now()
 );
-COMMIT;

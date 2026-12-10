@@ -1,4 +1,5 @@
-BEGIN;
+-- Up Migration
+
 SELECT pg_advisory_xact_lock(20261013);
 
 ALTER TABLE care_entitlements
@@ -70,5 +71,3 @@ CREATE TABLE IF NOT EXISTS care_messages (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS care_messages_student_idx ON care_messages(student_id,created_at DESC);
-
-COMMIT;
