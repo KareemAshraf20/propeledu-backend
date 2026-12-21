@@ -1,0 +1,6 @@
+BEGIN;
+
+ALTER TABLE progress
+  ADD COLUMN IF NOT EXISTS level0_progress JSONB NOT NULL DEFAULT '{}'::jsonb;
+
+COMMIT;

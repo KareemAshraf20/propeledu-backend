@@ -137,7 +137,8 @@ router.delete(
 // ---------------------------------------------------------------------
 
 const progressSchema = z.object({
-  current_level: z.number().int().min(1).max(10).optional(),
+  current_level: z.number().int().min(0).max(10).optional(),
+  level0_progress: z.record(z.any()).optional(),
   level1_progress: z.record(z.any()).optional(),
   level2_progress: z.record(z.any()).optional(),
   level3_progress: z.record(z.any()).optional(),
@@ -181,7 +182,7 @@ router.put(
       const access = await learningAccess(req.user, req.params.id);
       if (access.status === 'archived' || !access.allowed_levels.length) throw forbidden('لا توجد مستويات متاحة للتدريب');
       const old = await pool.query('SELECT * FROM progress WHERE student_profile_id=$1', [req.params.id]);
-      for (let level = 1; level <= 10; level++) {
+      for (let level = 0; level <= 10; level++) {
         const key = `level${level}_progress`;
         if (b[key] !== undefined && !isDeepStrictEqual(b[key], old.rows[0]?.[key] || {})) await requireLearning(req.user, req.params.id, level);
       }
@@ -192,6 +193,7 @@ router.put(
       `INSERT INTO progress (
     student_profile_id,
     current_level,
+    level0_progress,
     level1_progress,
     level2_progress,
     level3_progress,
@@ -208,7 +210,7 @@ router.put(
   )
   VALUES (
     $1,
-    COALESCE($2, 1),
+    COALESCE($2, 0),
     COALESCE($3, '{}'::jsonb),
     COALESCE($4, '{}'::jsonb),
     COALESCE($5, '{}'::jsonb),
@@ -219,41 +221,82 @@ router.put(
     COALESCE($10, '{}'::jsonb),
     COALESCE($11, '{}'::jsonb),
     COALESCE($12, '{}'::jsonb),
-    COALESCE($13, 0),
-    COALESCE($14, '[]'::jsonb),
-    COALESCE($15, 'both')
+    COALESCE($13, '{}'::jsonb),
+    COALESCE($14, 0),
+    COALESCE($15, '[]'::jsonb),
+    COALESCE($16, 'both')
   )
   ON CONFLICT (student_profile_id) DO UPDATE SET
     current_level = COALESCE($2, progress.current_level),
-    level1_progress = COALESCE($3, progress.level1_progress),
-    level2_progress = COALESCE($4, progress.level2_progress),
-    level3_progress = COALESCE($5, progress.level3_progress),
-    level4_progress = COALESCE($6, progress.level4_progress),
-    level5_progress = COALESCE($7, progress.level5_progress),
-    level6_progress = COALESCE($8, progress.level6_progress),
-    level7_progress = COALESCE($9, progress.level7_progress),
-    level8_progress = COALESCE($10, progress.level8_progress),
-    level9_progress = COALESCE($11, progress.level9_progress),
-    level10_progress = COALESCE($12, progress.level10_progress),
-    total_score = COALESCE($13, progress.total_score),
-    badges = COALESCE($14, progress.badges),
-    language_preference = COALESCE($15, progress.language_preference)
+    level0_progress = COALESCE($3, progress.level0_progress),
+    level1_progress = COALESCE($4, progress.level1_progress),
+    level2_progress = COALESCE($5, progress.level2_progress),
+    level3_progress = COALESCE($6, progress.level3_progress),
+    level4_progress = COALESCE($7, progress.level4_progress),
+    level5_progress = COALESCE($8, progress.level5_progress),
+    level6_progress = COALESCE($9, progress.level6_progress),
+    level7_progress = COALESCE($10, progress.level7_progress),
+    level8_progress = COALESCE($11, progress.level8_progress),
+    level9_progress = COALESCE($12, progress.level9_progress),
+    level10_progress = COALESCE($13, progress.level10_progress),
+    total_score = COALESCE($14, progress.total_score),
+    badges = COALESCE($15, progress.badges),
+    language_preference = COALESCE($16, progress.language_preference)
   RETURNING *`,
       [
         req.params.id,
         b.current_level ?? null,
-        b.level1_progress ? JSON.stringify(b.level1_progress) : null,
-        b.level2_progress ? JSON.stringify(b.level2_progress) : null,
-        b.level3_progress ? JSON.stringify(b.level3_progress) : null,
-        b.level4_progress ? JSON.stringify(b.level4_progress) : null,
-        b.level5_progress ? JSON.stringify(b.level5_progress) : null,
-        b.level6_progress ? JSON.stringify(b.level6_progress) : null,
-        b.level7_progress ? JSON.stringify(b.level7_progress) : null,
-        b.level8_progress ? JSON.stringify(b.level8_progress) : null,
-        b.level9_progress ? JSON.stringify(b.level9_progress) : null,
-        b.level10_progress ? JSON.stringify(b.level10_progress) : null,
+
+        b.level0_progress
+          ? JSON.stringify(b.level0_progress)
+          : null,
+
+        b.level1_progress
+          ? JSON.stringify(b.level1_progress)
+          : null,
+
+        b.level2_progress
+          ? JSON.stringify(b.level2_progress)
+          : null,
+
+        b.level3_progress
+          ? JSON.stringify(b.level3_progress)
+          : null,
+
+        b.level4_progress
+          ? JSON.stringify(b.level4_progress)
+          : null,
+
+        b.level5_progress
+          ? JSON.stringify(b.level5_progress)
+          : null,
+
+        b.level6_progress
+          ? JSON.stringify(b.level6_progress)
+          : null,
+
+        b.level7_progress
+          ? JSON.stringify(b.level7_progress)
+          : null,
+
+        b.level8_progress
+          ? JSON.stringify(b.level8_progress)
+          : null,
+
+        b.level9_progress
+          ? JSON.stringify(b.level9_progress)
+          : null,
+
+        b.level10_progress
+          ? JSON.stringify(b.level10_progress)
+          : null,
+
         b.total_score ?? null,
-        b.badges ? JSON.stringify(b.badges) : null,
+
+        b.badges
+          ? JSON.stringify(b.badges)
+          : null,
+
         b.language_preference ?? null,
       ]
     );

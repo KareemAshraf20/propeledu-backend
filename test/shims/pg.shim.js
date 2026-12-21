@@ -81,6 +81,8 @@ const migrations = [
   '0002_expand-levels-to-10.sql',
   '20261010_teacher_portal.sql',
   '20261013_teacher_portal_completion.sql',
+  '20261216_allow_level_zero.sql',
+  '20261217_add_level0_progress.sql',
 ];
 
 for (const migration of migrations) {

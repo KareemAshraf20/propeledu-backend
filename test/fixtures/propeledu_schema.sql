@@ -91,9 +91,8 @@ CREATE TABLE progress (
     student_profile_id     UUID NOT NULL UNIQUE
                                 REFERENCES student_profiles(id) ON DELETE CASCADE,
 
-    current_level          SMALLINT NOT NULL DEFAULT 1
-                                CHECK (current_level BETWEEN 1 AND 4),
-
+  current_level SMALLINT NOT NULL DEFAULT 0
+    CHECK (current_level BETWEEN 0 AND 10),
     -- { completed_categories[], completed_words[], total_words_learned }
     level1_progress        JSONB NOT NULL DEFAULT '{}'::jsonb,
     -- { completed_sentences[], total_sentences_learned }

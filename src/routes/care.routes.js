@@ -293,27 +293,65 @@ router.post(
   }),
 );
 // Guardian starts a link by providing an exact workspace ID. No child search is exposed to teachers.
+// Guardian starts a link using the workspace join code.
+// workspace_id remains temporarily supported for backward compatibility.
 router.post(
   "/students/:id/link",
   ah(async (req, res) => {
-    const b = parse(z.object({ workspace_id: uuid }), req.body);
+    const b = parse(
+      z
+        .object({
+          join_code: z
+            .string()
+            .trim()
+            .toUpperCase()
+            .regex(/^PE-[0-9A-F]{10}$/, "رمز جهة التدريب غير صحيح")
+            .optional(),
+
+          workspace_id: uuid.optional(),
+        })
+        .refine((data) => data.join_code || data.workspace_id, {
+          message: "رمز جهة التدريب مطلوب",
+        }),
+      req.body,
+    );
+
     const own = await pool.query(
       "SELECT user_id FROM student_profiles WHERE id=$1",
       [req.params.id],
     );
-    if (own.rows[0]?.user_id !== req.user.id)
+
+    if (!own.rows[0] || own.rows[0].user_id !== req.user.id)
       throw forbidden("الربط يطلبه صاحب حساب الطفل");
-    const w = await pool.query(
-      "SELECT id FROM care_workspaces WHERE id=$1 AND active",
-      [b.workspace_id],
-    );
-    if (!w.rows[0]) throw badRequest("الجهة غير متاحة");
+
+    const w = b.join_code
+      ? await pool.query(
+        "SELECT id FROM care_workspaces WHERE join_code=$1 AND active",
+        [b.join_code],
+      )
+      : await pool.query(
+        "SELECT id FROM care_workspaces WHERE id=$1 AND active",
+        [b.workspace_id],
+      );
+
+    if (!w.rows[0]) throw badRequest("رمز جهة التدريب غير صحيح أو الجهة غير متاحة");
+
     const inserted = await pool.query(
-      "INSERT INTO care_students(student_id,workspace_id,status,consent_at) VALUES($1,$2,'pending',now()) ON CONFLICT(student_id) DO NOTHING RETURNING student_id",
-      [req.params.id, b.workspace_id],
+      `INSERT INTO care_students(
+        student_id,
+        workspace_id,
+        status,
+        consent_at
+      )
+      VALUES($1,$2,'pending',now())
+      ON CONFLICT(student_id) DO NOTHING
+      RETURNING student_id`,
+      [req.params.id, w.rows[0].id],
     );
+
     if (!inserted.rows.length)
       throw badRequest("الطفل مرتبط بالفعل بجهة تدريب؛ راجع الإدارة للنقل");
+
     res.status(201).json({ success: true });
   }),
 );

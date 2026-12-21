@@ -70,7 +70,34 @@ async function main() {
     const res = await request(app)
       .get(`/api/student-profiles/${profileId}/progress`)
       .set('Authorization', `Bearer ${parentToken}`);
-    ok(res.status === 200 && res.body.current_level === 1, 'GET progress -> auto-created default row');
+    ok(
+      res.status === 200 &&
+      res.body.current_level === 0 &&
+      res.body.level0_progress &&
+      Object.keys(res.body.level0_progress).length === 0,
+      'GET progress -> auto-created default row'
+    );
+  }
+  {
+    const res = await request(app)
+      .put(`/api/student-profiles/${profileId}/progress`)
+      .set('Authorization', `Bearer ${parentToken}`)
+      .send({
+        level0_progress: {
+          completed_letters: [0, 1],
+          completed_count: 2,
+          total_letters: 28,
+          completed: false
+        }
+      });
+
+    ok(
+      res.status === 200 &&
+      Array.isArray(res.body.level0_progress?.completed_letters) &&
+      res.body.level0_progress.completed_letters.length === 2 &&
+      res.body.level0_progress.completed_count === 2,
+      'PUT progress saves level0 progress'
+    );
   }
   {
     const res = await request(app)

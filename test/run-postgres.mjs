@@ -28,6 +28,9 @@ const migrations = [
   '../migrations/0002_expand-levels-to-10.sql',
   '../migrations/20261010_teacher_portal.sql',
   '../migrations/20261013_teacher_portal_completion.sql',
+  '../migrations/20261216_allow_level_zero.sql',
+  '../migrations/20261217_add_level0_progress.sql',
+  '../migrations/20261220_workspace_join_code.sql',
 ];
 
 try {
@@ -44,8 +47,17 @@ try {
       'utf8',
     );
 
-    await client.query(sql);
-    console.log(`Applied test migration: ${migration.split('/').pop()}`);
+    const cleanSql = sql.replace(/^\uFEFF/, '');
+
+    const upSql = cleanSql
+      .split(/--\s*Down Migration/i)[0]
+      .trim();
+
+    await client.query(upSql);
+
+    console.log(
+      `Applied test migration: ${migration.split('/').pop()}`
+    );
   }
 
   // ---------------------------------------------------------------
