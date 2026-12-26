@@ -2,6 +2,7 @@ import { Storage } from '@google-cloud/storage';
 import { randomUUID } from 'node:crypto';
 import { config } from '../config.js';
 import { AppError } from '../utils/AppError.js';
+import { readBoundedRecording } from './recordingAudioPolicy.js';
 
 let storageClient = null;
 function getClient() {
@@ -96,4 +97,21 @@ export async function getSignedReadUrl(reference, expiresInMinutes = 15) {
     });
 
   return signedUrl;
+}
+
+// Called only after the recording row and exact child-specific object reference
+// have been authorized by the route. No service-account signing is required.
+export async function downloadRecordingAudio(objectName) {
+  if (!config.gcsBucketName) throw new AppError('File storage is not configured', 500);
+  const bucket = getClient().bucket(config.gcsBucketName);
+  const file = bucket.file(objectName);
+  const result = await readBoundedRecording({
+    objectName,
+    getMetadata: async () => (await file.getMetadata())[0],
+    download: async generation => (await (generation
+      ? bucket.file(objectName, { generation })
+      : file).download())[0],
+  });
+  if (!result) throw new AppError('Invalid or unavailable recording audio', 422);
+  return result;
 }

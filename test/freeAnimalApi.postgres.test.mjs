@@ -249,6 +249,8 @@ try {
       [child1, word, foreign, JSON.stringify({})],
     );
     await expectStatus(auth(api.get(`/api/student-profiles/${child1}/recordings/${rows[0].id}/audio`), parent), 403, 'cross-child reference');
+    await expectStatus(auth(api.get(`/api/student-profiles/${child1}/recordings/${rows[0].id}/audio?format=blob`), parent), 403, 'cross-child binary playback');
+    await expectStatus(auth(api.get(`/api/student-profiles/${child1}/recordings/${rows[0].id}/audio?format=blob`), other), 403, 'foreign account binary playback');
   });
 
   await step('real PostgreSQL quota is atomic across simultaneous requests and two children', async () => {
@@ -396,6 +398,73 @@ try {
       assert.deepEqual(linked.free_groups, []);
       await expectStatus(putProgress(parent, child2, { level1_progress: { completed_words: [word] } }), 403, `blocked ${status} write`);
     }
+  });
+
+  await step('free quiz answers save best-score improvements, never grant paid access or duplicate points', async () => {
+    const child = await createChild(other, 'Quiz test');
+    const words = ['حصان', 'ماعز', 'بقرة', 'خروف', 'حمار', 'دجاجة', 'كتكوت', 'قطة', 'كلب'];
+    const answers = correct => words.map((target, i) => ({
+      target,
+      selected: i < correct ? target : words[(i + 1) % words.length],
+    }));
+    const submit = (account, id, body) => auth(api.post(`/api/student-profiles/${id}/animal-quiz-result`), account).send(body);
+    const perfect = { group: 'farm', answers: answers(9) };
+    await expectStatus(submit(parent, child, perfect), 403, 'foreign child');
+    await expectStatus(submit(parent, child2, perfect), 403, 'linked child');
+    await expectStatus(submit(other, child, { ...perfect, total_score: 900 }), 400, 'client score injection');
+    await expectStatus(submit(other, child, { group: 'farm', answers: answers(9).slice(1) }), 400, 'incomplete quiz');
+    await expectStatus(submit(other, child, { group: 'farm', answers: [...answers(9).slice(1), answers(9)[1]] }), 400, 'duplicate question');
+    await expectStatus(submit(other, child, { group: 'farm', answers: [{ target: 'تفاحة', selected: 'تفاحة' }, ...answers(9).slice(1)] }), 400, 'locked word');
+    const baseline = Number((await getProgress(other, child)).total_score);
+    const first = await expectStatus(submit(other, child, { group: 'farm', answers: answers(5) }), 200, 'first quiz');
+    assert.equal(first.body.awarded_points, 50);
+    const parallel = await Promise.all([submit(other, child, perfect), submit(other, child, perfect)]);
+    assert.deepEqual(parallel.map(r => r.status), [200, 200]);
+    assert.deepEqual(parallel.map(r => r.body.awarded_points).sort((a,b) => a-b), [0,40]);
+    const replay = await expectStatus(submit(other, child, perfect), 200, 'replay');
+    assert.equal(replay.body.awarded_points, 0);
+    await expectStatus(putProgress(other, child, { level1_progress: { completed_words: [word] } }), 200, 'word after quiz');
+    const progress = await getProgress(other, child);
+    assert.equal(Number(progress.total_score), baseline + 90);
+    assert.equal(progress.level1_progress.animal_quizzes.farm.best_score, 90);
+    assert.equal(progress.level1_progress.animal_quizzes.farm.correct_answers, 9);
+    assert.ok(progress.level1_progress.completed_words.includes(word));
+    await expectStatus(putProgress(other, child, { total_score: baseline + 900 }), 403, 'forged total');
+    const stillFree = await access(other, child);
+    assert.equal(stillFree.access_mode, 'individual_free');
+    assert.deepEqual(stillFree.allowed_levels, []);
+  });
+
+  await step('trusted free speech evaluations save practice and award once atomically', async () => {
+    // Exercise the same internal service used by /evaluate-speech, without
+    // external provider requests or a client-controlled scoring endpoint.
+    const { saveFreeAnimalEvaluation } = await import('../src/services/freeAnimalSpeechProgress.js');
+    const who = { id: other.id, role: 'user' };
+    const result = (target, ok) => ({
+      success: true, score: ok ? 100 : 50, isGood: ok, targetText: target,
+      evaluation_kind: 'speech_recognition_match', recognition: { target_text: target, matched: ok },
+    });
+    const base = Number((await getProgress(other, otherChild)).total_score);
+    const failed = await saveFreeAnimalEvaluation(who, otherChild, word, result(word, false));
+    assert.equal(failed.awarded_points, 0);
+    const concurrent = await Promise.all([
+      saveFreeAnimalEvaluation(who, otherChild, word, result(word, true)),
+      saveFreeAnimalEvaluation(who, otherChild, word, result(word, true)),
+    ]);
+    assert.deepEqual(concurrent.map(r => r.awarded_points).sort((a,b) => a-b), [0,10]);
+    const second = await saveFreeAnimalEvaluation(who, otherChild, secondWord, result(secondWord, true));
+    assert.equal(second.awarded_points, 10);
+    await assert.rejects(() => saveFreeAnimalEvaluation({ id: parent.id, role: 'user' }, otherChild, word, result(word, true)));
+    assert.equal(await saveFreeAnimalEvaluation(who, otherChild, paidWord, result(paidWord, true)), null);
+    await expectStatus(putProgress(other, otherChild, { total_score: base + 999 }), 403, 'forged speech score');
+    const progress = await getProgress(other, otherChild);
+    assert.equal(Number(progress.total_score), base + 20);
+    assert.deepEqual(progress.level1_progress.animal_speech.rewarded_words.sort(), [word, secondWord].sort());
+    assert.ok(progress.level1_progress.completed_words.includes(word));
+    assert.ok(progress.level1_progress.completed_words.includes(secondWord));
+    const stillFree = await access(other, otherChild);
+    assert.equal(stillFree.access_mode, 'individual_free');
+    assert.deepEqual(stillFree.allowed_levels, []);
   });
 
   await step('disabling new feature restores legacy policy', async () => {

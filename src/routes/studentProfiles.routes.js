@@ -9,6 +9,7 @@ import { badRequest } from '../utils/AppError.js';
 import { requireLearning, learningAccess, enforced } from '../services/careAccess.js';
 import { isDeepStrictEqual } from 'node:util';
 import { freeRecordingAllowed, isFreeAnimalWord, mergeFreeProgress, isFreeRecordingUrl } from '../services/freeAnimalPolicy.js';
+import { mergeFreeAnimalQuiz, scoreFreeAnimalQuiz } from '../services/freeAnimalQuizPolicy.js';
 import { config } from '../config.js';
 import { consumeFreeQuota } from '../services/freeAnimalQuota.js';
 import { resolveChildRecordingObjectName } from '../services/recordingStoragePolicy.js';
@@ -16,7 +17,8 @@ import { forbidden } from '../utils/AppError.js';
 import multer from 'multer';
 import {
   uploadBuffer,
-  getSignedReadUrl
+  getSignedReadUrl,
+  downloadRecordingAudio
 } from '../services/storage.service.js';
 
 const recordingUpload = multer({
@@ -403,6 +405,22 @@ router.get(
       config.gcsPublicBaseUrl,
     );
     if (!objectName) throw forbidden('التسجيل الصوتي غير متاح لهذا الطفل');
+    res.set('Cache-Control', 'private, no-store, max-age=0');
+    // New clients fetch authorized bytes and create an ephemeral local Blob URL.
+    // Keep the previous signed URL response for any older clients.
+    if (req.query.format === 'blob') {
+      try {
+        const { buffer, contentType } = await downloadRecordingAudio(objectName);
+        res.set('X-Content-Type-Options', 'nosniff');
+        res.type(contentType);
+        return res.send(buffer);
+      } catch (error) {
+        if (Number(error?.code) === 404) {
+          return res.status(404).json({ success: false, error: 'الملف الصوتي غير موجود' });
+        }
+        throw error;
+      }
+    }
     const signedUrl = await getSignedReadUrl(objectName, 15);
 
     res.json({
@@ -580,6 +598,52 @@ router.post(
       };
     });
 
+    res.json(result);
+  })
+);
+
+
+// Completed free animal quiz. Answers (not a client-supplied score) determine
+// the result. Row locks serialize the best-score delta with other free writes.
+router.post(
+  '/:id/animal-quiz-result',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const access = await learningAccess(req.user, req.params.id);
+    if (!access.enforced || !access.owner || access.access_mode !== 'individual_free' ||
+        !access.free_groups?.includes('level1.animals')) {
+      throw forbidden('اختبار الحيوانات المجاني غير متاح لهذا الملف');
+    }
+    const parsed = z.object({
+      group: z.string().min(1).max(20),
+      answers: z.array(z.object({
+        target: z.string().min(1).max(64),
+        selected: z.string().min(1).max(64),
+      }).strict()).min(1).max(14),
+    }).strict().safeParse(req.body);
+    if (!parsed.success || !scoreFreeAnimalQuiz(parsed.data.group, parsed.data.answers)) {
+      throw badRequest('Invalid animal quiz answers');
+    }
+    const { group, answers } = parsed.data;
+    const result = await withTransaction(async (db) => {
+      await db.query('SELECT id FROM student_profiles WHERE id=$1 FOR UPDATE', [req.params.id]);
+      const latest = await learningAccess(req.user, req.params.id, db);
+      if (!latest.enforced || !latest.owner || latest.access_mode !== 'individual_free' ||
+          !latest.free_groups?.includes('level1.animals')) {
+        throw forbidden('تغيرت صلاحية الباقة، حاول مرة أخرى');
+      }
+      await db.query('INSERT INTO progress (student_profile_id) VALUES ($1) ON CONFLICT DO NOTHING', [req.params.id]);
+      const { rows } = await db.query(
+        'SELECT total_score, level1_progress FROM progress WHERE student_profile_id=$1 FOR UPDATE',
+        [req.params.id]
+      );
+      const { level1_progress, ...summary } = mergeFreeAnimalQuiz(rows[0].level1_progress || {}, group, answers);
+      const updated = await db.query(
+        'UPDATE progress SET level1_progress=$2::jsonb, total_score=COALESCE(total_score,0)+$3 WHERE student_profile_id=$1 RETURNING total_score',
+        [req.params.id, JSON.stringify(level1_progress), summary.awarded_points]
+      );
+      return { ...summary, total_score: updated.rows[0].total_score };
+    });
     res.json(result);
   })
 );

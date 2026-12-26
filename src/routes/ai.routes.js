@@ -8,6 +8,8 @@ import { asyncHandler } from '../utils/asyncHandler.js';
 import { badRequest, forbidden } from '../utils/AppError.js';
 import { freeEvaluationAllowed, isFreeAnimalSpeech } from '../services/freeAnimalPolicy.js';
 import { consumeFreeQuota } from '../services/freeAnimalQuota.js';
+import { saveFreeAnimalEvaluation } from '../services/freeAnimalSpeechProgress.js';
+import { resolveTtsCache } from '../services/freeTtsCachePolicy.js';
 import { validRaedGreetingRequest, synthesizeRaedGreeting } from '../services/raedGreetingPolicy.js';
 import {
   chatCompletion,
@@ -297,6 +299,18 @@ router.post(
         }
       );
 
+    if (req.freeAnimalAccess && req.freeAnimalStudentId && unifiedResult.success === true) {
+      // The submitted audio has actually been evaluated by the server.
+      // Keep the result available if a database problem prevents the reward.
+      try {
+        unifiedResult.free_progress = await saveFreeAnimalEvaluation(
+          req.user, req.freeAnimalStudentId, targetText, unifiedResult
+        ) || { saved: false, awarded_points: 0 };
+      } catch (error) {
+        console.error('Free speech progress save failed:', error.message);
+        unifiedResult.free_progress = { saved: false, awarded_points: 0 };
+      }
+    }
     res.json(unifiedResult);
   })
 );
@@ -384,11 +398,15 @@ router.post(
     if (req.freeAnimalAccess && (language !== 'ar' || slow || !isFreeAnimalSpeech(text))) {
       throw forbidden('الصوت المجاني متاح لكلمات الحيوانات والتعليمات المسموحة فقط');
     }
-    if (req.freeAnimalAccess && !await consumeFreeQuota(req.user.id, 'tts', pool)) {
+    const cacheKey = slow ? `__v5gpt_slow__${text}` : `__v5gpt__${text}`;
+    const { cached, allowed } = await resolveTtsCache({
+      getCached: () => getCachedAudio(cacheKey, language),
+      free: req.freeAnimalAccess,
+      consumeQuota: () => consumeFreeQuota(req.user.id, 'tts', pool),
+    });
+    if (!allowed) {
       return res.status(429).json({ success: false, error: 'وصلت للحد اليومي للصوت المجاني أو لم يتم تفعيله بعد' });
     }
-    const cacheKey = slow ? `__v5gpt_slow__${text}` : `__v5gpt__${text}`;
-    const cached = await getCachedAudio(cacheKey, language);
 
     if (cached) {
       const cachedBuffer = await downloadBuffer(cached);
@@ -523,11 +541,14 @@ router.post(
     if (req.freeAnimalAccess && (language !== 'ar' || !isFreeAnimalSpeech(text))) {
       throw forbidden('الصوت المجاني متاح لكلمات الحيوانات والتعليمات المسموحة فقط');
     }
-    if (req.freeAnimalAccess && !await consumeFreeQuota(req.user.id, 'tts', pool)) {
+    const { cached, allowed } = await resolveTtsCache({
+      getCached: () => getCachedAudio(text, language),
+      free: req.freeAnimalAccess,
+      consumeQuota: () => consumeFreeQuota(req.user.id, 'tts', pool),
+    });
+    if (!allowed) {
       return res.status(429).json({ success: false, error: 'وصلت للحد اليومي للصوت المجاني أو لم يتم تفعيله بعد' });
     }
-
-    const cached = await getCachedAudio(text, language);
 
     if (cached) {
       const cachedBuffer = await downloadBuffer(cached);
