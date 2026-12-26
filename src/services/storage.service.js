@@ -10,7 +10,7 @@ function getClient() {
 }
 
 /**
- * Uploads a Buffer to the configured GCS bucket and returns a public URL.
+ * Uploads a Buffer and returns a storage reference. Recording objects must remain private in bucket IAM.
  * @param {Buffer} buffer
  * @param {string} contentType e.g. 'audio/mpeg'
  * @param {string} [extension] e.g. 'mp3'
@@ -23,15 +23,16 @@ export async function uploadBuffer(buffer, contentType, extension = 'bin', folde
 
   const bucket = getClient().bucket(config.gcsBucketName);
   const objectName = `${folder}/${randomUUID()}.${extension}`;
+  const privateRecording = folder.startsWith("recordings/");
   const file = bucket.file(objectName);
 
   await file.save(buffer, {
     contentType,
     resumable: false,
-    metadata: { cacheControl: 'public, max-age=31536000' },
+    metadata: { cacheControl: privateRecording ? 'private, no-store, max-age=0' : 'public, max-age=31536000' },
   });
 
-  if (config.gcsPublicBaseUrl) {
+  if (config.gcsPublicBaseUrl && !privateRecording) {
     return `${config.gcsPublicBaseUrl.replace(/\/$/, '')}/${objectName}`;
   }
   return `https://storage.googleapis.com/${config.gcsBucketName}/${objectName}`;

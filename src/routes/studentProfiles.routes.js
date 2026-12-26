@@ -8,6 +8,10 @@ import { badRequest } from '../utils/AppError.js';
 
 import { requireLearning, learningAccess, enforced } from '../services/careAccess.js';
 import { isDeepStrictEqual } from 'node:util';
+import { freeRecordingAllowed, isFreeAnimalWord, mergeFreeProgress, isFreeRecordingUrl } from '../services/freeAnimalPolicy.js';
+import { config } from '../config.js';
+import { consumeFreeQuota } from '../services/freeAnimalQuota.js';
+import { resolveChildRecordingObjectName } from '../services/recordingStoragePolicy.js';
 import { forbidden } from '../utils/AppError.js';
 import multer from 'multer';
 import {
@@ -180,6 +184,23 @@ router.put(
     const b = parsed.data;
     if (enforced() && req.user.role !== 'admin') {
       const access = await learningAccess(req.user, req.params.id);
+      if (access.access_mode === 'individual_free') {
+        const saved = await withTransaction(async (db) => {
+          await db.query('SELECT id FROM student_profiles WHERE id=$1 FOR UPDATE', [req.params.id]);
+          const latest = await learningAccess(req.user, req.params.id, db);
+          if (latest.access_mode !== 'individual_free') throw forbidden('تغيرت صلاحية الباقة، حاول مرة أخرى');
+          await db.query('INSERT INTO progress (student_profile_id) VALUES ($1) ON CONFLICT DO NOTHING', [req.params.id]);
+          const { rows } = await db.query('SELECT * FROM progress WHERE student_profile_id=$1 FOR UPDATE', [req.params.id]);
+          const merged = mergeFreeProgress(b, rows[0]);
+          if (!merged) throw forbidden('التدريب المجاني متاح لمجموعة الحيوانات فقط');
+          const result = await db.query(
+            'UPDATE progress SET level1_progress=$2::jsonb, language_preference=COALESCE($3, language_preference) WHERE student_profile_id=$1 RETURNING *',
+            [req.params.id, JSON.stringify(merged), b.language_preference ?? null]
+          );
+          return result.rows[0];
+        });
+        return res.json(saved);
+      }
       if (access.status === 'archived' || !access.allowed_levels.length) throw forbidden('لا توجد مستويات متاحة للتدريب');
       const old = await pool.query('SELECT * FROM progress WHERE student_profile_id=$1', [req.params.id]);
       for (let level = 0; level <= 10; level++) {
@@ -375,10 +396,14 @@ router.get(
       });
     }
 
-    const signedUrl = await getSignedReadUrl(
+    const objectName = resolveChildRecordingObjectName(
       recording.audio_file_url,
-      15
+      config.gcsBucketName,
+      req.params.id,
+      config.gcsPublicBaseUrl,
     );
+    if (!objectName) throw forbidden('التسجيل الصوتي غير متاح لهذا الطفل');
+    const signedUrl = await getSignedReadUrl(objectName, 15);
 
     res.json({
       success: true,
@@ -392,17 +417,31 @@ router.post(
   requireAuth,
   recordingUpload.single('audio'),
   asyncHandler(async (req, res) => {
-    await learningAccess(req.user, req.params.id);
+    const access = await learningAccess(req.user, req.params.id);
+
+    if (enforced() && req.user.role !== 'admin' && access.access_mode === 'individual_free') {
+      if (req.body.level !== '1' || !isFreeAnimalWord(req.body.targetText)) {
+        throw forbidden('التسجيل المجاني متاح لكلمات الحيوانات فقط');
+      }
+      if (!req.file || req.file.size <= 0 || req.file.size > 2 * 1024 * 1024 || !/^audio\/(webm|ogg|mp4|wav|mpeg|x-wav|aac|flac)(;.*)?$/i.test(req.file.mimetype || '')) {
+        throw badRequest('ملف التسجيل غير صالح');
+      }
+      if (!await consumeFreeQuota(req.user.id, 'upload', pool)) {
+        return res.status(429).json({ success: false, error: 'وصلت للحد اليومي لحفظ التسجيل المجاني أو لم يتم تفعيله بعد' });
+      }
+    }
 
     if (!req.file) {
       throw badRequest('No audio file provided');
     }
 
-    const mimeType = req.file.mimetype || 'audio/webm';
+    const mimeType = (req.file.mimetype || 'audio/webm').split(';')[0].toLowerCase();
 
     const extensionMap = {
       'audio/webm': 'webm',
       'audio/wav': 'wav',
+      'audio/x-wav': 'wav',
+      'audio/aac': 'aac',
       'audio/mpeg': 'mp3',
       'audio/mp4': 'm4a',
       'audio/ogg': 'ogg',
@@ -429,11 +468,21 @@ router.post(
   '/:id/recordings',
   requireAuth,
   asyncHandler(async (req, res) => {
-    await learningAccess(req.user, req.params.id);
+    const access = await learningAccess(req.user, req.params.id);
     const parsed = recordingSchema.safeParse(req.body);
     if (!parsed.success) throw badRequest('Invalid recording payload', parsed.error.flatten());
     const b = parsed.data;
-    await requireLearning(req.user, req.params.id, b.level);
+    if (enforced() && req.user.role !== 'admin' && access.access_mode === 'individual_free') {
+      if (!freeRecordingAllowed(b)) throw forbidden('التسجيل المجاني متاح لكلمات الحيوانات فقط');
+      if (b.audio_file_url && !isFreeRecordingUrl(b.audio_file_url, config.gcsBucketName, req.params.id)) {
+        throw forbidden('رابط التسجيل غير متاح لهذا الطفل');
+      }
+      if (!await consumeFreeQuota(req.user.id, 'recording', pool)) {
+        return res.status(429).json({ success: false, error: 'وصلت للحد اليومي لحفظ التسجيل المجاني أو لم يتم تفعيله بعد' });
+      }
+    } else {
+      await requireLearning(req.user, req.params.id, b.level);
+    }
 
     const { rows } = await pool.query(
       `INSERT INTO recordings

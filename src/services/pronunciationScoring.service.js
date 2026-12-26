@@ -74,6 +74,8 @@ function extractJson(text) {
 const MIME_TO_EXT = {
   'audio/webm': 'webm',
   'audio/wav': 'wav',
+  'audio/x-wav': 'wav',
+  'audio/aac': 'aac',
   'audio/mpeg': 'mp3',
   'audio/mp4': 'm4a',
   'audio/ogg': 'ogg',
@@ -88,9 +90,9 @@ const MIME_TO_EXT = {
  * @param {Buffer} audioBuffer
  * @param {string} mimeType
  * @param {string} targetText
- * @param {{ language?: 'ar'|'en', semanticMode?: boolean }} opts
+ * @param {{ language?: 'ar'|'en', semanticMode?: boolean, allowLlmReview?: boolean }} opts
  */
-export async function evaluateSpeech(audioBuffer, mimeType, targetText, { language = 'ar', semanticMode = false } = {}) {
+export async function evaluateSpeech(audioBuffer, mimeType, targetText, { language = 'ar', semanticMode = false, allowLlmReview = true } = {}) {
   if (audioBuffer.length < 500) {
     return {
       success: false,
@@ -98,6 +100,7 @@ export async function evaluateSpeech(audioBuffer, mimeType, targetText, { langua
     };
   }
 
+  mimeType = (mimeType || 'audio/webm').split(';')[0].toLowerCase();
   const fileExt = MIME_TO_EXT[mimeType] || 'webm';
   const transcription = await transcribeWithWhisper(audioBuffer, {
     filename: `audio.${fileExt}`,
@@ -120,7 +123,7 @@ export async function evaluateSpeech(audioBuffer, mimeType, targetText, { langua
   }
 
   // --- Semantic mode: accept same meaning, not exact words ---
-  if (semanticMode) {
+  if (semanticMode && allowLlmReview) {
     const semanticPrompt = `أنت معلم لطيف ومُشجِّع للأطفال الصغار. قيِّم وصف الطالب للاختلاف في الصورة.
 الوصف الصحيح للاختلاف: "${targetText}"
 ما قاله الطالب فعلياً: "${transcription}"
@@ -248,14 +251,16 @@ export async function evaluateSpeech(audioBuffer, mimeType, targetText, { langua
 أجب بـ JSON فقط: {"score":N,"isGood":B,"feedback":"..."}`;
 
   let evaluationResult = null;
-  try {
-    const reply = await chatCompletion({ userMessage: evaluationPrompt, model: 'gpt-4o-mini', temperature: 0.1, maxTokens: 120 });
-    const parsed = extractJson(reply);
-    if (parsed && typeof parsed.score === 'number' && typeof parsed.isGood === 'boolean') {
-      evaluationResult = parsed;
+  if (allowLlmReview) {
+    try {
+      const reply = await chatCompletion({ userMessage: evaluationPrompt, model: 'gpt-4o-mini', temperature: 0.1, maxTokens: 120 });
+      const parsed = extractJson(reply);
+      if (parsed && typeof parsed.score === 'number' && typeof parsed.isGood === 'boolean') {
+        evaluationResult = parsed;
+      }
+    } catch {
+      evaluationResult = null;
     }
-  } catch {
-    evaluationResult = null;
   }
 
   if (!evaluationResult) {

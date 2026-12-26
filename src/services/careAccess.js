@@ -1,5 +1,6 @@
 import { pool } from "../db.js";
 import { forbidden, notFound } from "../utils/AppError.js";
+import { individualLearningPolicy } from "./freeAnimalPolicy.js";
 
 export const enforced = () => process.env.CARE_ACCESS_ENFORCED === "true";
 
@@ -137,6 +138,14 @@ export async function learningAccess(user, id, db = pool) {
 
   const paid = validPackage(r) && Array.isArray(r.allowed_levels);
   const delegatedStaff = manager || teacher;
+  const individual = individualLearningPolicy(r, {
+    owner,
+    delegated: delegatedStaff,
+    enabled: enforced() && process.env.CARE_FREE_ACCESS_ENABLED === "true",
+  });
+  if (individual) {
+    return { ...individual, enforced: true, delegated: false, owner };
+  }
   const specialistAllowed = !delegatedStaff || !!r.specialist_enabled;
   const administrative = paid && specialistAllowed ? r.allowed_levels : [];
   const active = r.status === "active";
@@ -145,6 +154,9 @@ export async function learningAccess(user, id, db = pool) {
 
   return {
     enforced: enforced(),
+    access_mode: "workspace_or_legacy",
+    partial_levels: [],
+    free_groups: [],
     allowed_levels: levels,
     paid_levels: administrative,
     ai_enabled: active && paid && !!r.ai_enabled && specialistAllowed,

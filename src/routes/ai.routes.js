@@ -5,7 +5,10 @@ import { pool } from '../db.js';
 import { config } from '../config.js';
 import { optionalAuth } from '../middleware/auth.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
-import { badRequest } from '../utils/AppError.js';
+import { badRequest, forbidden } from '../utils/AppError.js';
+import { freeEvaluationAllowed, isFreeAnimalSpeech } from '../services/freeAnimalPolicy.js';
+import { consumeFreeQuota } from '../services/freeAnimalQuota.js';
+import { validRaedGreetingRequest, synthesizeRaedGreeting } from '../services/raedGreetingPolicy.js';
 import {
   chatCompletion,
   visionCompletion,
@@ -262,6 +265,12 @@ router.post(
   optionalAuth,
   upload.single('audio'),
   asyncHandler(async (req, res) => {
+    if (req.freeAnimalAccess && !freeEvaluationAllowed(req.body, req.file)) {
+      throw forbidden('التقييم المجاني متاح لنطق كلمات الحيوانات فقط');
+    }
+    if (req.freeAnimalAccess && !await consumeFreeQuota(req.user.id, 'evaluation', pool)) {
+      return res.status(429).json({ success: false, error: 'وصلت للحد اليومي للتقييم المجاني أو لم يتم تفعيله بعد' });
+    }
     if (!req.file) throw badRequest('No audio file provided (expected multipart field "audio")');
     const targetText = req.body.targetText;
     if (!targetText) throw badRequest('targetText is required');
@@ -275,6 +284,7 @@ router.post(
       {
         language,
         semanticMode,
+        allowLlmReview: !req.freeAnimalAccess,
       }
     );
 
@@ -340,10 +350,43 @@ router.post(
   '/text-to-speech-openai',
   optionalAuth,
   asyncHandler(async (req, res) => {
+    // The limited robot can select only a predefined page greeting.
+    // The gate has already checked the explicit student header and free scope.
+    if (req.body && Object.hasOwn(req.body, 'greetingPage')) {
+      if (!req.freeAnimalAccess || !req.freeAnimalStudentId) {
+        throw forbidden('الترحيب المخصص متاح للملف المجاني المصرح به فقط');
+      }
+      if (!validRaedGreetingRequest(req.body)) {
+        throw badRequest('تعليمات الترحيب غير صحيحة');
+      }
+      res.set('Cache-Control', 'private, no-store');
+      const { rows } = await pool.query(
+        'SELECT child_name FROM student_profiles WHERE id=$1 AND user_id=$2',
+        [req.freeAnimalStudentId, req.user.id],
+      );
+      if (!rows[0]) throw forbidden('ملف الطفل غير متاح لحسابك');
+      const greeting = await synthesizeRaedGreeting({
+        page: req.body.greetingPage,
+        childName: rows[0].child_name,
+        consumeQuota: () => consumeFreeQuota(req.user.id, 'tts', pool),
+        tts: ttsOpenAI,
+      });
+      if (!greeting) {
+        return res.status(429).json({ success: false, error: 'وصلت للحد اليومي للصوت المجاني أو لم يتم تفعيله بعد' });
+      }
+      return res.json(greeting);
+    }
+
     const { text, language = 'ar', slow = false } = z
       .object({ text: z.string().min(1), language: z.string().optional(), slow: z.boolean().optional() })
       .parse(req.body);
 
+    if (req.freeAnimalAccess && (language !== 'ar' || slow || !isFreeAnimalSpeech(text))) {
+      throw forbidden('الصوت المجاني متاح لكلمات الحيوانات والتعليمات المسموحة فقط');
+    }
+    if (req.freeAnimalAccess && !await consumeFreeQuota(req.user.id, 'tts', pool)) {
+      return res.status(429).json({ success: false, error: 'وصلت للحد اليومي للصوت المجاني أو لم يتم تفعيله بعد' });
+    }
     const cacheKey = slow ? `__v5gpt_slow__${text}` : `__v5gpt__${text}`;
     const cached = await getCachedAudio(cacheKey, language);
 
@@ -477,6 +520,12 @@ router.post(
   optionalAuth,
   asyncHandler(async (req, res) => {
     const { text, language = 'ar' } = z.object({ text: z.string().min(1), language: z.string().optional() }).parse(req.body);
+    if (req.freeAnimalAccess && (language !== 'ar' || !isFreeAnimalSpeech(text))) {
+      throw forbidden('الصوت المجاني متاح لكلمات الحيوانات والتعليمات المسموحة فقط');
+    }
+    if (req.freeAnimalAccess && !await consumeFreeQuota(req.user.id, 'tts', pool)) {
+      return res.status(429).json({ success: false, error: 'وصلت للحد اليومي للصوت المجاني أو لم يتم تفعيله بعد' });
+    }
 
     const cached = await getCachedAudio(text, language);
 
