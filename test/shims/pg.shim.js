@@ -83,6 +83,7 @@ const migrations = [
   '20261013_teacher_portal_completion.sql',
   '20261216_allow_level_zero.sql',
   '20261217_add_level0_progress.sql',
+  '20261226_auth_email_verification.sql',
 ];
 
 for (const migration of migrations) {

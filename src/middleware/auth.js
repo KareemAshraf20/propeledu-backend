@@ -3,33 +3,7 @@ import { config } from '../config.js';
 import { unauthorized, forbidden } from '../utils/AppError.js';
 import { verifyIdToken as defaultVerifyIdToken } from '../services/firebaseAdmin.js';
 
-/**
- * Finds (or auto-provisions) the local `users` row for a verified Firebase
- * identity, and returns it in the shape controllers/routes expect.
- */
-async function resolveLocalUser({ email, uid }) {
-  const normalizedEmail = email.trim().toLowerCase();
-
-  const existing = await pool.query('SELECT id, email, role, gender FROM users WHERE email = $1', [
-    normalizedEmail,
-  ]);
-  if (existing.rows[0]) {
-    // Keep auth_provider_id in sync in case this is the user's first login
-    // since the Base44 migration (where it was left null).
-    await pool.query('UPDATE users SET auth_provider_id = $1 WHERE id = $2', [uid, existing.rows[0].id]);
-    return existing.rows[0];
-  }
-
-  const role = config.bootstrapAdminEmails.includes(normalizedEmail) ? 'admin' : 'user';
-  const inserted = await pool.query(
-    `INSERT INTO users (email, auth_provider_id, role)
-     VALUES ($1, $2, $3)
-     ON CONFLICT (email) DO UPDATE SET auth_provider_id = EXCLUDED.auth_provider_id
-     RETURNING id, email, role, gender`,
-    [normalizedEmail, uid, role]
-  );
-  return inserted.rows[0];
-}
+import { resolveLocalUser } from '../services/authIdentity.js';
 
 /**
  * Factory so the token verifier can be swapped out in tests. In normal
@@ -53,8 +27,10 @@ export function createAuthMiddlewares(verifyIdTokenFn = defaultVerifyIdToken) {
 
     // A failure here (e.g. DB unavailable) is a real server error, not an
     // auth problem — let it propagate as-is so it surfaces as a 500.
-    const user = await resolveLocalUser(decoded);
-    return { ...user, firebaseUid: decoded.uid };
+    return resolveLocalUser(pool, decoded, {
+      bootstrapAdminEmails: config.bootstrapAdminEmails,
+      requireVerifiedEmail: process.env.AUTH_REQUIRE_VERIFIED_EMAIL === 'true',
+    });
   }
 
   const requireAuth = async (req, res, next) => {

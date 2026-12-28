@@ -1,4 +1,4 @@
-﻿import 'dotenv/config';
+import 'dotenv/config';
 
 import { Client } from 'pg';
 import { spawnSync } from 'node:child_process';
@@ -36,6 +36,7 @@ const migrations = [
   '../migrations/20261217_add_level0_progress.sql',
   '../migrations/20261220_workspace_join_code.sql',
   '../migrations/20261225_free_animal_usage.sql',
+  '../migrations/20261226_auth_email_verification.sql',
 ];
 
 function runSuite(file, overrides) {
@@ -152,6 +153,13 @@ try {
     CARE_FREE_DAILY_EVALUATIONS: '2',
     CARE_FREE_DAILY_TTS_REQUESTS: '2',
     PROPELEDU_FREE_API_TEST: '1',
+  });
+
+  console.log('\n== AUTH IDENTITY POSTGRES SUITE ==');
+  runSuite('test/authIdentityApi.test.mjs', {
+    CARE_ACCESS_ENFORCED: 'true',
+    AUTH_REQUIRE_VERIFIED_EMAIL: 'false',
+    PROPELEDU_AUTH_API_TEST: '1',
   });
 
   console.log('\nALL POSTGRES SUITES PASSED');

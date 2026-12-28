@@ -24,7 +24,7 @@ export async function verifyIdToken(idToken) {
   return {
     uid: decoded.uid,
     email: decoded.email ?? null,
-    emailVerified: Boolean(decoded.email_verified),
+    emailVerified: decoded.email_verified === true,
   };
 }
 
@@ -41,7 +41,7 @@ export async function createManagedAuthUser({ email, password }) {
   return firebaseAuth().createUser({
     email,
     password,
-    emailVerified: true,
+    emailVerified: false,
     disabled: false,
   });
 }

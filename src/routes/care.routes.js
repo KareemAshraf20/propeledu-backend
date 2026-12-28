@@ -16,7 +16,6 @@ import { careCatalog, goalEvidence } from "../services/careCatalog.js";
 import {
   getAuthUserByEmail,
   createManagedAuthUser,
-  deleteManagedAuthUser,
 } from "../services/firebaseAdmin.js";
 import { sendReportEmail } from "../services/email.service.js";
 const router = Router();
@@ -183,9 +182,11 @@ router.post(
       [email],
     );
 
+    if (existingDbUser.rows.length > 1) {
+      throw badRequest("تعذر تأكيد هوية حساب المعلم. تواصل مع الإدارة.");
+    }
     let userId = existingDbUser.rows[0]?.id || null;
     let firebaseUid = existingDbUser.rows[0]?.auth_provider_id || null;
-    let createdFirebaseUser = false;
 
     if (!userId) {
       let authUser = await getAuthUserByEmail(email);
@@ -200,28 +201,29 @@ router.post(
           password: b.password,
         });
 
-        createdFirebaseUser = true;
       }
 
       firebaseUid = authUser.uid;
 
-      try {
-        const created = await pool.query(
-          `INSERT INTO users(email,auth_provider_id,role)
-           VALUES($1,$2,'user')
-           RETURNING id`,
+      // New managed accounts also need email verification. Do not delete a
+      // Firebase identity on a SQL error: a concurrent request may own it.
+      const created = await pool.query(
+        `INSERT INTO users(email,auth_provider_id,role,email_verification_required)
+         VALUES($1,$2,'user',true)
+         ON CONFLICT DO NOTHING
+         RETURNING id`,
+        [email, firebaseUid],
+      );
+      userId = created.rows[0]?.id;
+      if (!userId) {
+        const concurrent = await pool.query(
+          "SELECT id FROM users WHERE lower(email)=$1 AND auth_provider_id=$2",
           [email, firebaseUid],
         );
-
-        userId = created.rows[0].id;
-      } catch (error) {
-        if (createdFirebaseUser && firebaseUid) {
-          try {
-            await deleteManagedAuthUser(firebaseUid);
-          } catch { }
+        userId = concurrent.rows[0]?.id;
+        if (!userId || concurrent.rows.length !== 1) {
+          throw badRequest("تعذر تأكيد هوية حساب المعلم. تواصل مع الإدارة.");
         }
-
-        throw error;
       }
     }
 

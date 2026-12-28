@@ -20,7 +20,7 @@ registerHooks({
   },
 });
 const db = new PGlite();
-await db.exec(`CREATE TABLE users(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),email text UNIQUE NOT NULL,auth_provider_id text,role text DEFAULT 'user',gender text DEFAULT 'male',created_at timestamptz DEFAULT now());
+await db.exec(`CREATE TABLE users(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),email text UNIQUE NOT NULL,auth_provider_id text UNIQUE,role text DEFAULT 'user',gender text DEFAULT 'male',created_at timestamptz DEFAULT now());
 CREATE TABLE student_profiles(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),user_id uuid REFERENCES users(id),child_name text,child_age text,parent_relation text,goals jsonb DEFAULT '[]',study_plan jsonb DEFAULT '{}',onboarding_completed boolean DEFAULT false,created_at timestamptz DEFAULT now(),updated_at timestamptz DEFAULT now());
 CREATE TABLE progress(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),student_profile_id uuid UNIQUE REFERENCES student_profiles(id),current_level smallint DEFAULT 1,level1_progress jsonb DEFAULT '{}',level2_progress jsonb DEFAULT '{}',level3_progress jsonb DEFAULT '{}',level4_progress jsonb DEFAULT '{}',total_score integer DEFAULT 0,badges jsonb DEFAULT '[]',language_preference text DEFAULT 'both',created_at timestamptz DEFAULT now());
 CREATE TABLE recordings(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),student_profile_id uuid REFERENCES student_profiles(id),level smallint,exercise_type text,target_text text,audio_file_url text,ai_feedback jsonb DEFAULT '{}',attempts integer DEFAULT 1,success boolean DEFAULT false,created_at timestamptz DEFAULT now());`);
@@ -30,6 +30,10 @@ const migration = await readFile(
 );
 await db.exec(migration);
 await db.exec(migration);
+await db.exec(await readFile(
+  new URL("../../migrations/20261226_auth_email_verification.sql", import.meta.url),
+  "utf8",
+));
 const { pool } = await import("../../src/db.js");
 pool.query = (t, p) => db.query(t, p);
 pool.connect = async () => ({ query: pool.query, release() { } });
