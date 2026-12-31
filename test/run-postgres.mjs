@@ -169,6 +169,11 @@ try {
     PROPELEDU_CARE_API_TEST: '1',
   });
 
+  console.log('\n== ADMIN ANALYTICS POSTGRES SUITE ==');
+  runSuite('test/adminAnalyticsApi.test.mjs', {
+    PROPELEDU_ANALYTICS_API_TEST: '1',
+  });
+
   console.log('\nALL POSTGRES SUITES PASSED');
 } catch (error) {
   try {

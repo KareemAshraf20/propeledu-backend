@@ -2,6 +2,9 @@ import { Router } from 'express';
 import { pool } from '../db.js';
 import { requireAuth, requireAdmin } from '../middleware/auth.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
+import { z } from 'zod';
+import { badRequest } from '../utils/AppError.js';
+import { getAdminOverview, listAdminAccounts, listAdminAccountChildren } from '../services/adminAnalytics.js';
 
 const router = Router();
 
@@ -101,6 +104,52 @@ router.get(
       progress: progress.rows,
       recordings: recordings.rows,
     });
+  })
+);
+
+// Separate versioned reporting routes keep the existing clients/dashboard contract.
+const pageSchema = z.object({
+  page: z.coerce.number().int().min(1).max(100000).default(1),
+  limit: z.coerce.number().int().min(1).max(50).default(20),
+});
+const accountSchema = pageSchema.extend({ search: z.string().trim().max(255).default('') });
+function validated(schema, value) {
+  const result = schema.safeParse(value);
+  if (!result.success) throw badRequest('Invalid analytics parameters');
+  return result.data;
+}
+function privateReport(req, res, next) {
+  res.set('Cache-Control', 'private, no-store');
+  next();
+}
+
+router.get('/overview', requireAuth, requireAdmin, privateReport,
+  asyncHandler(async (req, res) => {
+    const { days } = validated(z.object({ days: z.enum(['7','30','90']).default('30') }), req.query);
+    res.json(await getAdminOverview(Number(days)));
+  })
+);
+// Search is POST-only so email strings are not in default access logs. This is read-only.
+router.post('/overview/accounts', requireAuth, requireAdmin, privateReport,
+  asyncHandler(async (req, res) => {
+    const filters = validated(accountSchema, req.body);
+    res.json(await listAdminAccounts({ ...filters, search: filters.search.toLowerCase() }));
+  })
+);
+router.get('/overview/accounts/:accountId/children', requireAuth, requireAdmin, privateReport,
+  asyncHandler(async (req, res) => {
+    const accountId = validated(z.string().uuid(), req.params.accountId);
+    const { page, limit } = validated(pageSchema, req.query);
+    res.json(await listAdminAccountChildren(accountId, page, limit));
+  })
+);
+router.get('/overview/accounts/:accountId/children/:childId/recordings', requireAuth, requireAdmin, privateReport,
+  asyncHandler(async (req, res) => {
+    const { accountId, childId } = validated(z.object({ accountId:z.string().uuid(), childId:z.string().uuid() }), req.params);
+    const { rows } = await pool.query(`SELECT r.id,r.level,r.exercise_type,r.target_text,r.attempts,r.success,r.created_at,r.ai_feedback
+      FROM recordings r JOIN student_profiles s ON s.id=r.student_profile_id
+      WHERE s.user_id=$1 AND s.id=$2 ORDER BY r.created_at DESC,r.id ASC LIMIT 10`, [accountId, childId]);
+    res.json({ recordings: rows.map(({ ai_feedback, ...r }) => ({ ...r, score: typeof ai_feedback?.score === 'number' && Number.isFinite(ai_feedback.score) ? ai_feedback.score : null })) });
   })
 );
 

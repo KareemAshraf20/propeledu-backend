@@ -24,6 +24,18 @@ db.public.registerFunction({
   impure: true,
 });
 
+// Support the PostgreSQL UTC day grouping used by admin reporting.
+db.public.registerFunction({
+  name: 'date_trunc',
+  args: ['text', 'timestamptz', 'text'],
+  returns: 'timestamptz',
+  implementation: (unit, value, zone) => {
+    if (unit !== 'day' || zone !== 'UTC') throw new Error('Unsupported date_trunc in test shim');
+    const date = new Date(value);
+    date.setUTCHours(0, 0, 0, 0);
+    return date;
+  },
+});
 function cleanSqlForPgMem(sql) {
   return sql
     .replace(/CREATE EXTENSION[\s\S]*?;/gi, '')
@@ -83,6 +95,7 @@ const migrations = [
   '20261013_teacher_portal_completion.sql',
   '20261216_allow_level_zero.sql',
   '20261217_add_level0_progress.sql',
+  '20261225_free_animal_usage.sql',
   '20261226_auth_email_verification.sql',
 ];
 
