@@ -6,6 +6,7 @@ import { asyncHandler as ah } from "../utils/asyncHandler.js";
 import { badRequest, forbidden, notFound } from "../utils/AppError.js";
 import {
   workspaceAccess,
+  workspaceForUser,
   studentAccess,
   learningAccess,
   validPackage,
@@ -20,6 +21,7 @@ import {
 import { sendReportEmail } from "../services/email.service.js";
 const router = Router();
 router.use(requireAuth);
+router.use((_req, res, next) => { res.set("Cache-Control", "private, no-store"); next(); });
 const uuid = z.string().uuid(),
   levels = z
     .array(z.number().int().min(0).max(10))
@@ -69,7 +71,7 @@ router.get(
        JOIN student_profiles s ON s.id=c.student_id
        JOIN care_workspaces w ON w.id=c.workspace_id AND w.active
        JOIN care_members m ON m.workspace_id=c.workspace_id AND m.user_id=$1 AND m.active
-       LEFT JOIN care_student_teachers st ON st.student_id=c.student_id AND st.teacher_id=$1
+       LEFT JOIN care_student_teachers st ON st.student_id=c.student_id AND st.workspace_id=c.workspace_id AND st.teacher_id=$1
        LEFT JOIN care_entitlements e ON e.student_id=c.student_id
        WHERE c.status='active' AND e.specialist_enabled
          AND (e.expires_at IS NULL OR e.expires_at>now())
@@ -78,7 +80,7 @@ router.get(
       [req.user.id],
     );
     res.json({
-      workspaces: workspaces.rows,
+      workspaces: workspaces.rows.map(w => workspaceForUser(req.user, w)),
       children: children.rows,
       training_children: trainingChildren.rows,
       admin: req.user.role === "admin",
@@ -148,7 +150,7 @@ router.get(
  FROM care_students c JOIN student_profiles s ON s.id=c.student_id LEFT JOIN care_entitlements e ON e.student_id=s.id
  WHERE c.workspace_id=$1 AND ($2 OR (
    c.status='active' AND e.specialist_enabled AND (e.expires_at IS NULL OR e.expires_at>now())
-   AND EXISTS(SELECT 1 FROM care_student_teachers st WHERE st.student_id=c.student_id AND st.teacher_id=$3 AND st.can_view_history)
+   AND EXISTS(SELECT 1 FROM care_student_teachers st WHERE st.student_id=c.student_id AND st.workspace_id=c.workspace_id AND st.teacher_id=$3 AND st.active)
  ))
  ORDER BY s.child_name`,
       [w.id, manager, req.user.id],
@@ -409,13 +411,13 @@ router.put(
 
       if (b.status === "archived") {
         await db.query(
-          "UPDATE care_student_teachers SET active=false,unassigned_at=COALESCE(unassigned_at,now()),can_view_history=true WHERE student_id=$1 AND active=true",
+          "UPDATE care_student_teachers SET active=false,unassigned_at=COALESCE(unassigned_at,now()),can_view_history=false WHERE student_id=$1 AND active=true",
           [req.params.id],
         );
       } else {
         if (previousTeacher && previousTeacher !== effectiveTeacherId) {
           await db.query(
-            "UPDATE care_student_teachers SET active=false,unassigned_at=now(),can_view_history=true WHERE student_id=$1 AND teacher_id=$2",
+            "UPDATE care_student_teachers SET active=false,unassigned_at=now(),can_view_history=false WHERE student_id=$1 AND teacher_id=$2",
             [req.params.id, previousTeacher],
           );
         }
@@ -424,7 +426,7 @@ router.put(
           await db.query(
             `INSERT INTO care_student_teachers(student_id,workspace_id,teacher_id,active,can_view_history,assigned_by,assigned_at,unassigned_at)
          VALUES($1,$2,$3,true,true,$4,now(),NULL)
-         ON CONFLICT(student_id,teacher_id) DO UPDATE SET active=true,can_view_history=true,assigned_by=$4,assigned_at=now(),unassigned_at=NULL`,
+         ON CONFLICT(student_id,teacher_id) DO UPDATE SET workspace_id=EXCLUDED.workspace_id,active=true,can_view_history=true,assigned_by=$4,assigned_at=now(),unassigned_at=NULL`,
             [req.params.id, link.rows[0].workspace_id, effectiveTeacherId, req.user.id],
           );
         }
@@ -460,6 +462,7 @@ router.put(
     }
 
     await withTransaction(async (db) => {
+      await db.query("SELECT id FROM student_profiles WHERE id=$1 FOR UPDATE", [req.params.id]);
       const { rows } = await db.query(
         "SELECT status FROM care_students WHERE student_id=$1 FOR UPDATE",
         [req.params.id],
@@ -474,7 +477,7 @@ router.put(
         );
 
         await db.query(
-          "UPDATE care_student_teachers SET active=false,unassigned_at=COALESCE(unassigned_at,now()),can_view_history=true WHERE student_id=$1 AND active=true",
+          "UPDATE care_student_teachers SET active=false,unassigned_at=COALESCE(unassigned_at,now()),can_view_history=false WHERE student_id=$1 AND active=true",
           [req.params.id],
         );
       } else {

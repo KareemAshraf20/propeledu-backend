@@ -8,6 +8,22 @@ export function validPackage(e) {
   return !!e && (!e.expires_at || new Date(e.expires_at).getTime() > Date.now());
 }
 
+// Assignment history is for audit only, never a source of authorization.
+function activeTeacherAccess(row) {
+  return row.member_role === "teacher" &&
+    !!row.workspace_active &&
+    !!row.assignment_active &&
+    row.status === "active" &&
+    !!row.specialist_enabled &&
+    validPackage(row);
+}
+
+export function workspaceForUser(user, workspace) {
+  if (user.role === "admin" || workspace.member_role === "manager") return workspace;
+  const { join_code, ...visible } = workspace;
+  return visible;
+}
+
 export async function workspaceAccess(user, id, manage = false, db = pool) {
   const { rows } = await db.query(
     `SELECT w.*,m.role AS member_role FROM care_workspaces w
@@ -21,7 +37,7 @@ export async function workspaceAccess(user, id, manage = false, db = pool) {
     throw forbidden("حساب الجهة موقوف من الإدارة");
   if (manage && w.member_role !== "manager" && user.role !== "admin")
     throw forbidden("هذه العملية لمسؤول الجهة فقط");
-  return w;
+  return workspaceForUser(user, w);
 }
 
 export async function studentAccess(
@@ -32,11 +48,12 @@ export async function studentAccess(
   const { rows } = await db.query(
     `SELECT c.*,s.child_name,s.child_age,s.user_id,w.name AS workspace_name,w.kind AS workspace_kind,w.active AS workspace_active,
  m.role AS member_role,e.specialist_enabled,e.expires_at,
- EXISTS(SELECT 1 FROM care_student_teachers st WHERE st.student_id=c.student_id AND st.teacher_id=$2 AND st.active) AS assignment_active,
- EXISTS(SELECT 1 FROM care_student_teachers st WHERE st.student_id=c.student_id AND st.teacher_id=$2 AND st.can_view_history) AS assignment_history
+ (st.id IS NOT NULL) AS assignment_active
  FROM care_students c JOIN student_profiles s ON s.id=c.student_id JOIN care_workspaces w ON w.id=c.workspace_id
  LEFT JOIN care_members m ON m.workspace_id=c.workspace_id AND m.user_id=$2 AND m.active
- LEFT JOIN care_entitlements e ON e.student_id=c.student_id WHERE c.student_id=$1`,
+ LEFT JOIN care_entitlements e ON e.student_id=c.student_id
+ LEFT JOIN care_student_teachers st ON st.student_id=c.student_id AND st.workspace_id=c.workspace_id AND st.teacher_id=$2 AND st.active
+ WHERE c.student_id=$1`,
     [id, user.id],
   );
   const c = rows[0];
@@ -45,19 +62,9 @@ export async function studentAccess(
   const admin = user.role === "admin";
   const guardian = c.user_id === user.id;
   const manager = c.member_role === "manager" && c.workspace_active;
-  const teacherRead =
-    c.member_role === "teacher" &&
-    c.workspace_active &&
-    (c.assignment_active || c.assignment_history);
-  const teacherWrite =
-    c.member_role === "teacher" &&
-    c.workspace_active &&
-    c.assignment_active &&
-    c.status === "active" &&
-    c.specialist_enabled &&
-    validPackage(c);
+  const teacher = activeTeacherAccess(c);
 
-  if (!admin && !guardian && !manager && !teacherRead)
+  if (!admin && !guardian && !manager && !teacher)
     throw forbidden("هذا الطفل غير متاح لحسابك");
 
   // Pending link reveals no existing progress or personal details to staff.
@@ -68,7 +75,7 @@ export async function studentAccess(
     throw forbidden("إدارة بيانات الطفل لمسؤول الجهة");
 
   if (write) {
-    if (!admin && !manager && !teacherWrite)
+    if (!admin && !manager && !teacher)
       throw forbidden("تعديل الخطة متاح لفريق التدريب المكلّف حالياً فقط");
     if (c.status !== "active") throw forbidden("فعّل ملف الطفل أولاً");
     if (!c.specialist_enabled || !validPackage(c))
@@ -80,14 +87,14 @@ export async function studentAccess(
     permissions: {
       manage: admin || manager,
       write:
-        (admin || manager || teacherWrite) &&
+        (admin || manager || teacher) &&
         c.status === "active" &&
         !!c.specialist_enabled &&
         validPackage(c),
       guardian,
       admin,
-      historical_teacher: !!teacherRead && !c.assignment_active,
-      assigned_teacher: !!c.assignment_active,
+      historical_teacher: false,
+      assigned_teacher: teacher,
     },
   };
 }
@@ -119,6 +126,7 @@ export async function learningAccess(user, id, db = pool) {
      ON e.student_id = s.id
    LEFT JOIN care_student_teachers st
      ON st.student_id = s.id
+    AND st.workspace_id = c.workspace_id
     AND st.teacher_id = $2
     AND st.active
    WHERE s.id = $1`,
@@ -130,14 +138,16 @@ export async function learningAccess(user, id, db = pool) {
   const owner = r.user_id === user.id;
   const admin = user.role === "admin";
   const manager = r.member_role === "manager" && r.workspace_active;
-  const teacher =
-    r.member_role === "teacher" && r.workspace_active && r.assignment_active;
+  const teacher = activeTeacherAccess(r);
 
   if (!owner && !admin && !manager && !teacher)
     throw forbidden("هذا الملف ليس متاحاً لحسابك");
 
+  if (r.status === "pending" && !owner && !admin)
+    throw forbidden("في انتظار موافقة ولي الأمر");
+
   const paid = validPackage(r) && Array.isArray(r.allowed_levels);
-  const delegatedStaff = manager || teacher;
+  const delegatedStaff = !owner && !admin && (manager || teacher);
   const individual = individualLearningPolicy(r, {
     owner,
     delegated: delegatedStaff,
@@ -164,6 +174,7 @@ export async function learningAccess(user, id, db = pool) {
     expires_at: r.expires_at,
     status: r.status || null,
     delegated: delegatedStaff,
+    assigned_teacher: teacher,
     owner,
   };
 }

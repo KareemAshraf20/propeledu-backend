@@ -8,6 +8,7 @@ import { studentAccess, validPackage, audit } from "../services/careAccess.js";
 
 const router = Router();
 router.use(requireAuth);
+router.use((_req, res, next) => { res.set("Cache-Control", "private, no-store"); next(); });
 const uuid = z.string().uuid();
 const text = (max = 500) => z.string().trim().min(1).max(max);
 const parse = (schema, body) => {
@@ -37,7 +38,7 @@ router.get("/students/:id/profile-lite", ah(async (req, res) => {
 
 router.get("/students/:id/extras", ah(async (req, res) => {
   const s = await studentAccess(req.user, req.params.id);
-  const staff = s.permissions.manage || s.permissions.write || s.permissions.assigned_teacher || s.permissions.historical_teacher || s.permissions.admin;
+  const staff = s.permissions.manage || s.permissions.write || s.permissions.assigned_teacher || s.permissions.admin;
   const [entitlement, sessions, teachers, milestones, messages, goals] = await Promise.all([
     pool.query("SELECT package_type,session_credits_total,allowed_levels,ai_enabled,specialist_enabled,expires_at,reference FROM care_entitlements WHERE student_id=$1", [req.params.id]),
     pool.query(`SELECT cs.*,u.email AS teacher_email FROM care_sessions cs LEFT JOIN users u ON u.id=cs.teacher_id WHERE cs.student_id=$1 ORDER BY cs.scheduled_at DESC LIMIT 200`, [req.params.id]),
@@ -70,19 +71,21 @@ router.put("/students/:id/session-package", requireAdmin, ah(async (req, res) =>
 }));
 
 router.post("/students/:id/teachers", ah(async (req, res) => {
-  const s = await studentAccess(req.user, req.params.id, { manage: true });
   const b = parse(z.object({ teacher_id: uuid, active: z.boolean().default(true) }), req.body);
-  const member = await pool.query("SELECT user_id FROM care_members WHERE workspace_id=$1 AND user_id=$2 AND role='teacher' AND active", [s.workspace_id, b.teacher_id]);
-  if (!member.rows[0]) throw badRequest("اختر معلماً نشطاً من نفس الجهة");
   await withTransaction(async (db) => {
+    await db.query("SELECT id FROM student_profiles WHERE id=$1 FOR UPDATE", [req.params.id]);
+    const s = await studentAccess(req.user, req.params.id, { manage: true, db });
+    if (b.active && s.status !== "active") throw badRequest("فعّل ملف الطفل أولاً");
+    const member = await db.query("SELECT user_id FROM care_members WHERE workspace_id=$1 AND user_id=$2 AND role='teacher' AND ($3 OR active)", [s.workspace_id, b.teacher_id, !b.active]);
+    if (!member.rows[0]) throw badRequest("اختر معلماً من نفس الجهة");
     await db.query(`INSERT INTO care_student_teachers(student_id,workspace_id,teacher_id,active,can_view_history,assigned_by,assigned_at,unassigned_at)
-      VALUES($1,$2,$3,$4,true,$5,now(),CASE WHEN $4 THEN NULL ELSE now() END)
-      ON CONFLICT(student_id,teacher_id) DO UPDATE SET active=$4,can_view_history=true,assigned_by=$5,assigned_at=CASE WHEN $4 THEN now() ELSE care_student_teachers.assigned_at END,unassigned_at=CASE WHEN $4 THEN NULL ELSE now() END`,
+      VALUES($1,$2,$3,$4,$4,$5,now(),CASE WHEN $4 THEN NULL ELSE now() END)
+      ON CONFLICT(student_id,teacher_id) DO UPDATE SET workspace_id=EXCLUDED.workspace_id,active=$4,can_view_history=$4,assigned_by=$5,assigned_at=CASE WHEN $4 THEN now() ELSE care_student_teachers.assigned_at END,unassigned_at=CASE WHEN $4 THEN NULL ELSE now() END`,
       [req.params.id, s.workspace_id, b.teacher_id, b.active, req.user.id]);
     if (b.active) {
       await db.query("UPDATE care_students SET teacher_id=COALESCE(teacher_id,$2) WHERE student_id=$1", [req.params.id, b.teacher_id]);
     } else {
-      await db.query(`UPDATE care_students c SET teacher_id=(SELECT st.teacher_id FROM care_student_teachers st WHERE st.student_id=c.student_id AND st.active ORDER BY st.assigned_at DESC LIMIT 1) WHERE c.student_id=$1 AND c.teacher_id=$2`, [req.params.id, b.teacher_id]);
+      await db.query(`UPDATE care_students SET teacher_id=(SELECT st.teacher_id FROM care_student_teachers st WHERE st.student_id=$1 AND st.workspace_id=$3 AND st.active ORDER BY st.assigned_at DESC LIMIT 1) WHERE student_id=$1 AND teacher_id=$2`, [req.params.id, b.teacher_id, s.workspace_id]);
     }
     await audit(db, req.user, req.params.id, b.active ? "teacher.assigned" : "teacher.unassigned", { teacher_id: b.teacher_id });
   });
@@ -134,7 +137,7 @@ router.post("/students/:id/sessions", ah(async (req, res) => {
   if (count.rows[0].n >= total) throw forbidden("لا يوجد رصيد جلسات متاح للحجز");
   let teacherId = b.teacher_id || (s.permissions.assigned_teacher ? req.user.id : null) || s.teacher_id;
   if (teacherId) {
-    const assigned = await pool.query("SELECT 1 FROM care_student_teachers WHERE student_id=$1 AND teacher_id=$2 AND active", [req.params.id, teacherId]);
+    const assigned = await pool.query("SELECT 1 FROM care_student_teachers WHERE student_id=$1 AND teacher_id=$2 AND workspace_id=$3 AND active", [req.params.id, teacherId, s.workspace_id]);
     if (!assigned.rows[0]) throw badRequest("المعلم غير مكلّف حالياً بهذا الطفل");
   }
   const created = await pool.query(`INSERT INTO care_sessions(student_id,teacher_id,title,scheduled_at,duration_minutes,meeting_url,created_by) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING *`, [req.params.id, teacherId, b.title, b.scheduled_at, b.duration_minutes, b.meeting_url, req.user.id]);
@@ -154,9 +157,9 @@ router.put("/sessions/:id", ah(async (req, res) => {
 router.post("/students/:id/messages", ah(async (req, res) => {
   const s = await studentAccess(req.user, req.params.id);
   const b = parse(z.object({ text: text(4000), audience: z.enum(["family","staff"]).default("family") }), req.body);
-  const isStaff = !!(s.permissions.manage || s.permissions.write || s.permissions.assigned_teacher || s.permissions.historical_teacher || s.permissions.admin);
+  const isStaff = !!(s.permissions.manage || s.permissions.write || s.permissions.assigned_teacher || s.permissions.admin);
   const audience = s.permissions.guardian && !isStaff ? "staff" : b.audience;
-  if (!s.permissions.guardian && !s.permissions.manage && !s.permissions.write && !s.permissions.historical_teacher && !s.permissions.admin) throw forbidden("لا يمكنك إرسال رسالة لهذا الملف");
+  if (!s.permissions.guardian && !s.permissions.manage && !s.permissions.write && !s.permissions.admin) throw forbidden("لا يمكنك إرسال رسالة لهذا الملف");
   const created = await pool.query("INSERT INTO care_messages(student_id,author_id,audience,text) VALUES($1,$2,$3,$4) RETURNING *", [req.params.id, req.user.id, audience, b.text]);
   res.status(201).json(created.rows[0]);
 }));

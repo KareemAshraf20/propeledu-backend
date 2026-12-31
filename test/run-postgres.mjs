@@ -162,6 +162,13 @@ try {
     PROPELEDU_AUTH_API_TEST: '1',
   });
 
+  console.log('\n== CARE PERMISSIONS POSTGRES SUITE ==');
+  runSuite('test/carePermissionsApi.test.mjs', {
+    CARE_ACCESS_ENFORCED: 'true',
+    AUTH_REQUIRE_VERIFIED_EMAIL: 'false',
+    PROPELEDU_CARE_API_TEST: '1',
+  });
+
   console.log('\nALL POSTGRES SUITES PASSED');
 } catch (error) {
   try {

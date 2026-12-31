@@ -29,6 +29,7 @@ const recordingUpload = multer({
 });
 
 const router = Router();
+router.use((_req, res, next) => { res.set("Cache-Control", "private, no-store"); next(); });
 
 const studentProfileSchema = z.object({
   child_name: z.string().min(1),
@@ -370,7 +371,10 @@ router.get(
   '/:id/recordings/:recordingId/audio',
   requireAuth,
   asyncHandler(async (req, res) => {
-    await learningAccess(req.user, req.params.id);
+    const access = await learningAccess(req.user, req.params.id);
+    if (access.assigned_teacher && !access.owner && req.user.role !== 'admin' && req.query.format !== 'blob') {
+      throw badRequest('استخدم التشغيل الآمن للتسجيل داخل المنصة');
+    }
 
     const { rows } = await pool.query(
       `SELECT id, audio_file_url
